@@ -166,18 +166,40 @@ local function elem(t,item)
   return false
 end
 
-local function fuzzy_elem(t,item)
-  if type(item) == "string" then
-    item = string.lower(item)
-    for _,v in pairs(t) do
-      local name = type(v) == "table" and v.name or v
-      local enabled = type(v) ~= "table" or v.enabled ~= false
-      if enabled and string.find(string.lower(name),item,nil,true) then
-        return true
+local function ItemID(value)
+  if type(value) == "number" then
+    if value > 0 and value == math.floor(value) then return value end
+  elseif type(value) == "string" then
+    local _, _, id = string.find(value, "item:(%d+)")
+    if not id then _, _, id = string.find(value, "^%s*(%d+)%s*$") end
+    if id and tonumber(id) > 0 then return tonumber(id) end
+  end
+end
+
+local function CachedItemName(id)
+  -- Vanilla GetItemInfo accepts an item string; uncached IDs may return nil.
+  return GetItemInfo("item:" .. id .. ":0:0:0")
+end
+
+local function ItemEntryName(entry)
+  if entry.id then entry.name = CachedItemName(entry.id) or entry.name end
+  return entry.name or ("Item ID " .. entry.id)
+end
+
+local function whitelist_match(items, name, id)
+  for _, entry in pairs(items) do
+    local enabled = type(entry) ~= "table" or entry.enabled ~= false
+    if enabled then
+      if type(entry) == "table" and entry.id then
+        if id and entry.id == id then return true end
+      else
+        local expected = type(entry) == "table" and entry.name or entry
+        if type(expected) == "string" and type(name) == "string"
+            and string.lower(expected) == string.lower(name) then return true end
       end
     end
   end
-  return elem(t,item)
+  return false
 end
 
 local function key(t,key)
@@ -559,12 +581,13 @@ end
 -- Determine what kind of roll we want for the item and do the pass, or roll of need or greed
 -- returns the roll type and whether it matched a whitelist
 function LazyWeirdo:HandleItem(name, item_info)
+  local id = item_info and (item_info.id or ItemID(item_info.link))
   -- check specific lists first
-  if LazyWeirdoDB.settings.need_whitelist and fuzzy_elem(LazyWeirdoDB.needlist,name) then
+  if LazyWeirdoDB.settings.need_whitelist and whitelist_match(LazyWeirdoDB.needlist, name, id) then
     return NEED, true
-  elseif LazyWeirdoDB.settings.greed_whitelist and fuzzy_elem(LazyWeirdoDB.greedlist,name) then
+  elseif LazyWeirdoDB.settings.greed_whitelist and whitelist_match(LazyWeirdoDB.greedlist, name, id) then
     return GREED, true
-  elseif LazyWeirdoDB.settings.pass_whitelist and fuzzy_elem(LazyWeirdoDB.passlist,name) then
+  elseif LazyWeirdoDB.settings.pass_whitelist and whitelist_match(LazyWeirdoDB.passlist, name, id) then
     return PASS, true
   end
 
@@ -598,7 +621,7 @@ end
 -- 0 pass, 1 need, 2 greed
 function LazyWeirdo:START_LOOT_ROLL(roll_id,time_left)
   local _texture, name, _count, quality, bop = GetLootRollItemInfo(roll_id)
-  local r = LazyWeirdo:HandleItem(name, {bop = bop})
+  local r = LazyWeirdo:HandleItem(name, {bop = bop, link = GetLootRollItemLink(roll_id)})
   if r >= 0 then RollOnLoot(roll_id,r) end
 end
 
@@ -653,7 +676,7 @@ LazyWeirdo:SetScript("OnUpdate", ConfirmPendingLoot)
 -- a BoP item ask, these can be autorolled but only by explicit whitelist
 function LazyWeirdo:CONFIRM_LOOT_ROLL(roll_id,roll_type)
   local _texture, name, _count, quality, bop = GetLootRollItemInfo(roll_id)
-  local r = LazyWeirdo:HandleItem(name, {bop = bop})
+  local r = LazyWeirdo:HandleItem(name, {bop = bop, link = GetLootRollItemLink(roll_id)})
 
   if r == OFF then return end
   if r == roll_type then
@@ -737,6 +760,7 @@ function LazyWeirdo:LOOT_OPENED()
       local loot_method = GetLootMethod()
       local _texture, item, _quantity, quality = GetLootSlotInfo(slot)
       local info = ScanLootItem(slot)
+      info.link = GetLootSlotLink(slot)
       local r, on_whitelist = LazyWeirdo:HandleItem(item, info)
       local is_bind = info and (info.bop or info.boe)
 
@@ -1089,9 +1113,8 @@ function LazyWeirdo:MERCHANT_SHOW()
         if link then
           local name = ItemLinkToName(link)
           if name then
-            local lname = string.lower(name)
             for _,entry in ipairs(LazyWeirdoDB.selllist) do
-              if entry.enabled ~= false and string.find(lname, string.lower("^" .. entry.name .. "$")) then
+              if whitelist_match({entry}, name, ItemID(link)) then
                 local _, count = GetContainerItemInfo(bag, slot)
                 local _, _, itemStr = string.find(link, "(item:%d+:%d+:%d+:%d+)")
                 local _, _, _, _, _, _, _, _, _, sellPrice = GetItemInfo(itemStr)
@@ -1153,7 +1176,7 @@ function LazyWeirdo:MERCHANT_SHOW()
             local link = GetContainerItemLink(bag, slot)
             if link then
               local bagName = ItemLinkToName(link)
-              if bagName and string.find(string.lower(bagName), string.lower("^" .. entry.name .. "$")) then
+              if whitelist_match({entry}, bagName, ItemID(link)) then
                 local _,count = GetContainerItemInfo(bag, slot)
                 inBags = inBags + (count or 1)
               end
@@ -1164,11 +1187,11 @@ function LazyWeirdo:MERCHANT_SHOW()
         if needed > 0 then
           for i = 1, GetMerchantNumItems() do
             local mName, _, _, stackSize = GetMerchantItemInfo(i)
-            if mName and string.find(string.lower(mName), string.lower("^" .. entry.name .. "$")) then
+            if whitelist_match({entry}, mName, ItemID(GetMerchantItemLink(i))) then
               stackSize = stackSize or 1
               local stacks = math.ceil(needed / stackSize)
               BuyMerchantItem(i, stacks)
-              el_print(format("Bought %dx "..ITEM_COLOR.."%s|r", stacks * stackSize, entry.name))
+              el_print(format("Bought %dx "..ITEM_COLOR.."%s|r", stacks * stackSize, mName))
               break
             end
           end
@@ -1711,7 +1734,7 @@ function LazyWeirdo:CreateConfig()
     if arg1 == "RightButton" then
       if removal and UIDROPDOWNMENU_OPEN_MENU == removal.owner then
         CloseDropDownMenus()
-        local pop = StaticPopup_Show("REM_ITEM_NAME", removal.item, removal.listLabel)
+        local pop = StaticPopup_Show("REM_ITEM_NAME", type(removal.item) == "table" and ItemEntryName(removal.item) or removal.item, removal.listLabel)
         if pop then
           pop.data = { items = removal.items, item = removal.item,
                        label = removal.listLabel, dropdown = removal.dropdown }
@@ -1946,14 +1969,15 @@ function LazyWeirdo:CreateConfig()
       info.func = function ()
         local add = StaticPopup_Show(popup, label)
         if not add then return end
-        add.data = { items = items, label = label, toggleable = opts.toggleable }
+        add.data = { items = items, label = label, toggleable = opts.toggleable, item_ids = opts.item_ids }
         local editbox = getglobal(add:GetName().."EditBox")
 
         local orig_ContainerFrameItemButton_OnClick = (function ()
           local orig = ContainerFrameItemButton_OnClick
           ContainerFrameItemButton_OnClick = function (button,ignoreModifiers,a3,a4,a5,a6,a7,a8,a9,a10)
             if (button == "LeftButton" and IsShiftKeyDown() and not ignoreModifiers and editbox:IsShown()) then
-                editbox:Insert(ItemLinkToName(GetContainerItemLink(this:GetParent():GetID(), this:GetID())))
+                local link = GetContainerItemLink(this:GetParent():GetID(), this:GetID())
+                if link then editbox:Insert(opts.item_ids and link or ItemLinkToName(link)) end
             else
               orig(button,ignoreModifiers,a3,a4,a5,a6,a7,a8,a9,a10)
             end
@@ -1965,7 +1989,7 @@ function LazyWeirdo:CreateConfig()
           local orig = ChatFrame_OnHyperlinkShow
           ChatFrame_OnHyperlinkShow = function (link,text,button,a3,a4,a5,a6,a7,a8,a9,a10)
             if (button == "LeftButton" and IsShiftKeyDown() and editbox:IsShown()) then
-              editbox:Insert(ItemLinkToName(text))
+              editbox:Insert(opts.item_ids and text or ItemLinkToName(text))
             else
               orig(link,text,button,a3,a4,a5,a6,a7,a8,a9,a10)
             end
@@ -1993,11 +2017,13 @@ function LazyWeirdo:CreateConfig()
       if opts.toggleable then
         for _, entry in ipairs(items) do
           if entry.enabled == nil then entry.enabled = true end
-          local displayText = entry.count and (entry.count .. "x " .. entry.name) or entry.name
+          local entryName = ItemEntryName(entry)
+          local displayText = entry.count and (entry.count .. "x " .. entryName) or entryName
+          if entry.id then displayText = displayText .. " (ID " .. entry.id .. ")" end
           local thisEntry = entry
           local info = {}
           info.text = displayText
-          info.value = entry.name
+          info.value = entry.id or entry.name
           info.keepShownOnClick = 1
           info.checked = entry.enabled and 1 or nil
           info.func = function()
@@ -2007,7 +2033,7 @@ function LazyWeirdo:CreateConfig()
             title = label, text = displayText,
             hint = "Left-click to toggle; right-click to remove this item."
           }, {
-            item = entry.name, items = items,
+            item = entry, items = items,
             listLabel = label, dropdown = dropdown
           })
         end
@@ -2034,25 +2060,41 @@ function LazyWeirdo:CreateConfig()
   end
 
 -- Function to add item to dropdown (toggleable = { name, enabled } objects; plain = flat strings)
-local function AddItemToDropdown(dropdown_list, item, list_label, toggleable)
-  item = TitleCase(item)
-  for _,v in ipairs(dropdown_list) do
-    local existing = type(v) == "table" and v.name or v
-    if string.lower(existing) == string.lower(item) then return end
+local function AddItemToDropdown(dropdown_list, item, list_label, toggleable, item_ids)
+  item = string.gsub(item, "^%s*(.-)%s*$", "%1")
+  if item == "" then return end
+  local id = item_ids and ItemID(item)
+  local name
+  if id then
+    local _, _, linkedName = string.find(item, "%[(.-)%]")
+    name = CachedItemName(id) or linkedName
+  else
+    name = TitleCase(item)
+  end
+  for _, v in ipairs(dropdown_list) do
+    local existing = v
+    if type(v) == "table" then existing = v.name end
+    if id and type(v) == "table" and v.id == id then return end
+    if name and existing and string.lower(existing) == string.lower(name)
+        and (type(v) ~= "table" or not v.id or not id) then
+      -- Upgrade a legacy name entry when the user supplies its ID/link.
+      if id and type(v) == "table" then v.id = id; v.name = name end
+      return
+    end
   end
   if toggleable then
-    table.insert(dropdown_list, { name = item, enabled = true })
+    table.insert(dropdown_list, { id = id, name = name, enabled = true })
   else
-    table.insert(dropdown_list, item)
+    table.insert(dropdown_list, name)
   end
-  el_print("Added "..ITEM_COLOR..item.."|r to "..list_label..".")
+  el_print("Added "..ITEM_COLOR..(name or ("Item ID " .. id)).."|r to "..list_label..".")
 end
 
 local function RemoveItemFromDropdown(dropdown_list, item, list_label)
   for i,v in ipairs(dropdown_list) do
-    local match = (v == item) or (type(v) == "table" and v.name == item)
+    local match = (v == item) or (type(item) ~= "table" and type(v) == "table" and v.name == item)
     if match then
-      local display = type(v) == "table" and v.name or v
+      local display = type(v) == "table" and ItemEntryName(v) or v
       table.remove(dropdown_list, i)
       el_print("Removed "..ITEM_COLOR..display.."|r from "..list_label..".")
       break
@@ -2122,19 +2164,27 @@ local function PopupOnHide()
 end
 
 local function ParseBuyInput(text)
-  local _,_,numStr,itemName = string.find(text, "^(%d+)x?%s+(.+)$")
-  if not itemName then
-    itemName = text
-    numStr = "20"
-  end
+  text = string.gsub(text, "^%s*(.-)%s*$", "%1")
+  local _, _, numStr, item = string.find(text, "^(%d+)x?%s+(.+)$")
+  item = item or text
+  item = string.gsub(item, "^%s*(.-)%s*$", "%1")
   local count = tonumber(numStr) or 20
-  itemName = string.gsub(itemName, "^%s*", "")
-  itemName = string.gsub(itemName, "%s*$", "")
-  itemName = TitleCase(itemName)
-  if itemName == "" then return end
+  if count < 1 or item == "" then return end
+  local id = ItemID(item)
+  local name
+  if id then
+    local _, _, linkedName = string.find(item, "%[(.-)%]")
+    name = CachedItemName(id) or linkedName
+  else
+    name = TitleCase(item)
+  end
   local found = false
-  for _,entry in ipairs(LazyWeirdoDB.buylist) do
-    if string.lower(entry.name) == string.lower(itemName) then
+  for _, entry in ipairs(LazyWeirdoDB.buylist) do
+    local sameID = id and entry.id == id
+    local sameName = name and entry.name and string.lower(entry.name) == string.lower(name)
+        and (not entry.id or not id)
+    if sameID or sameName then
+      if id then entry.id = id; entry.name = name or entry.name end
       entry.count = count
       entry.enabled = true
       found = true
@@ -2142,14 +2192,14 @@ local function ParseBuyInput(text)
     end
   end
   if not found then
-    table.insert(LazyWeirdoDB.buylist, { name = itemName, count = count, enabled = true })
+    table.insert(LazyWeirdoDB.buylist, { id = id, name = name, count = count, enabled = true })
   end
-  el_print(format("Added %dx "..ITEM_COLOR.."%s|r to buy list.", count, itemName))
+  el_print(format("Added %dx "..ITEM_COLOR.."%s|r to buy list.", count, name or ("Item ID " .. id)))
 end
 
 -- Static Popup Dialog for entering item names
 StaticPopupDialogs["ADD_ITEM_NAME"] = {
-  text = "Add item to %s:\nShift-click an item to insert its name.",
+  text = "Add item to %s:\nEnter a full item name, item ID or link.\nShift-click an item to insert it.",
   button1 = "Add",
   button2 = "Cancel",
   hasEditBox = true,
@@ -2160,13 +2210,13 @@ StaticPopupDialogs["ADD_ITEM_NAME"] = {
   OnAccept = function(data)
     local itemName = getglobal(this:GetParent():GetName() .. "EditBox"):GetText()
     if itemName ~= "" then
-      AddItemToDropdown(data.items, itemName, data.label, data.toggleable)
+      AddItemToDropdown(data.items, itemName, data.label, data.toggleable, data.item_ids)
     end
   end,
   EditBoxOnEnterPressed = function(data)
     local itemName = this:GetText()
     if itemName ~= "" then
-      AddItemToDropdown(data.items, itemName, data.label, data.toggleable)
+      AddItemToDropdown(data.items, itemName, data.label, data.toggleable, data.item_ids)
       this:GetParent():Hide()
     end
   end,
@@ -2191,7 +2241,7 @@ StaticPopupDialogs["REM_ITEM_NAME"] = {
 }
 
 StaticPopupDialogs["ADD_BUY_ITEM"] = {
-  text = "Enter quantity and item name:\n20 Sacred Candle\nShift-click an item to insert its name.",
+  text = "Enter quantity and item name, ID or link:\n20 Sacred Candle or 20x 12345\nWithout a quantity, the target is 20.\nShift-click an item to insert its link.",
   button1 = "Add",
   button2 = "Cancel",
   hasEditBox = true,
@@ -2218,11 +2268,11 @@ StaticPopupDialogs["ADD_BUY_ITEM"] = {
 local dd_idx = 0
 local right_col_dropdowns = {
   { type = "options", y = -45  },
-  { type = "list",   y = -80,   label = "Buy List",   list = "buylist",   setting = "auto_buy",        tooltip = "Auto-buy items from vendors.", popup = "ADD_BUY_ITEM", toggleable = true },
-  { type = "list",   y = -115,  label = "Sell List",   list = "selllist",  setting = "auto_sell_list",  tooltip = "A list of items that will always be sold at vendors.", toggleable = true },
-  { type = "list",   y = -215,  label = "Need List",  list = "needlist",  setting = "need_whitelist",  tooltip = "A list of items that will always be Needed, even BoP items.", toggleable = true },
-  { type = "list",   y = -245,  label = "Greed List", list = "greedlist", setting = "greed_whitelist", tooltip = "A list of items that will always be Greeded, even BoP items.", toggleable = true },
-  { type = "list",   y = -275,  label = "Pass List",  list = "passlist",  setting = "pass_whitelist",  tooltip = "A list of items that will always be Passed, and not auto-looted.", toggleable = true },
+  { type = "list",   y = -80,   label = "Buy List",   list = "buylist", item_ids = true,   setting = "auto_buy",        tooltip = "Auto-buy items from vendors.", popup = "ADD_BUY_ITEM", toggleable = true },
+  { type = "list",   y = -115,  label = "Sell List",   list = "selllist", item_ids = true,  setting = "auto_sell_list",  tooltip = "A list of items that will always be sold at vendors.", toggleable = true },
+  { type = "list",   y = -215,  label = "Need List",  list = "needlist", item_ids = true,  setting = "need_whitelist",  tooltip = "A list of items that will always be Needed, even BoP items.", toggleable = true },
+  { type = "list",   y = -245,  label = "Greed List", list = "greedlist", item_ids = true, setting = "greed_whitelist", tooltip = "A list of items that will always be Greeded, even BoP items.", toggleable = true },
+  { type = "list",   y = -275,  label = "Pass List",  list = "passlist", item_ids = true,  setting = "pass_whitelist",  tooltip = "A list of items that will always be Passed, and not auto-looted.", toggleable = true },
 }
 for _,dd in ipairs(right_col_dropdowns) do
   if dd.type == "options" then
@@ -2238,6 +2288,7 @@ for _,dd in ipairs(right_col_dropdowns) do
       popup = dd.popup,
       toggleable = dd.toggleable,
       setting = dd.setting,
+      item_ids = dd.item_ids,
     })
   end
 end

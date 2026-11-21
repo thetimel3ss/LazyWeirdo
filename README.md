@@ -18,6 +18,7 @@ Best used with [SuperWow](https://github.com/balakethelock/SuperWoW/) enabled.
 ### Vendor Options
 * Auto-buy reagent list. Specify items and quantities to automatically restock at vendors.
 * * Individual items can be toggled on/off.
+* * Enter `20x 12345` to restock an item ID to 20 units; an ID/link without quantity defaults to 20.
 * Auto-sell specific items list.
 * * Individual items can be toggled on/off.
 * Auto-sell grey items.
@@ -46,6 +47,8 @@ Best used with [SuperWow](https://github.com/balakethelock/SuperWoW/) enabled.
 ### Whitelists
 * Whitelists for making specific items always roll need, greed, or pass. Includes BoP items.
 * * Each whitelist can be toggled on/off independently.
+* All item lists accept a full item name, numeric item ID, or item link. Shift-click an item while adding to capture its ID. Names match exactly, ignoring case.
+* IDs work without a cached name; the list displays `Item ID ...` until the client can resolve it.
 * * Hunters would want to specify Doomshot here for example.
 ___
 Get quest completion with [QuestRepeat](https://github.com/MarcelineVQ/QuestRepeat)
