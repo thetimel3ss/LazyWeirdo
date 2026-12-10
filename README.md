@@ -1,6 +1,6 @@
 Personal fork of LazyWeirdo, maintained for personal use, experimentation, and development purposes only.
 
-# LazyWeirdo 1.8.0
+# LazyWeirdo 1.8.1
 Automatic loot rules for instances and groups. Have loot handle itself.
 ---
 `/lazyweirdo` or `/lw` for in game options. `/lazyweirdo reset` or `/lw reset` to reset frame position.
@@ -32,7 +32,10 @@ Best used with [SuperWow](https://github.com/balakethelock/SuperWoW/) enabled.
 * Auto-unshift for druids when their form disallows actions (outside of combat).
 * Auto-accept Call to Arms weekly quests.
 * Automation of many common gossip actions.
+* Need All in Battleground: automatically roll Need in battlegrounds, including BoP items. Disabled by default; specific Need/Greed/Pass lists take priority.
+* Auto Queue: selecting a battleground at a battlemaster queues for the first available instance without opening the signup window. Group leaders retain group signup; disabling the option restores the normal window.
 * Automatically turn in Bijou by clicking on Altar of Zanza.
+* Automatically collect Argent Dawn Scourgestones and Viewing Room Key, including under Master Loot; an active matching Pass List entry still blocks collection.
 * Combat plates: show enemy nameplates in combat, hide outside.
 * Combat names: hide player, NPC, and own names in combat, restore when leaving.
 * Raid untrack: automatically remove Find Herbs and Find Minerals tracking when entering a raid instance.

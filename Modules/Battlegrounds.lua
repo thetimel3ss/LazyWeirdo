@@ -2,7 +2,8 @@
 local M = {}
 local lastStatus = 0
 local lastLeave = 0
-local lastQueue = 0
+local lastQueue
+local queueFrameHooked = false
 local pendingJoin = {}
 
 local function InBG()
@@ -49,6 +50,21 @@ local function CheckLeave()
 end
 
 function M:Init()
+  -- Vanilla closes the battlemaster context if its normal open handler cannot
+  -- display the panel. Skip only that handler path instead of hiding the frame
+  -- or globally intercepting ShowUIPanel; our event handler queues below.
+  if BattlefieldFrame and not queueFrameHooked then
+    local original = BattlefieldFrame:GetScript("OnEvent")
+    if type(original) == "function" then
+      BattlefieldFrame:SetScript("OnEvent", function()
+        if event == "BATTLEFIELDS_SHOW" and LWExtra:Enabled("bg_auto_queue") then
+          return
+        end
+        return original()
+      end)
+      queueFrameHooked = true
+    end
+  end
   -- QUEST_ACCEPT confirmations are StaticPopup dialogs in Vanilla, not a
   -- dependable independent game event. Wrap the original show handler.
   if type(StaticPopup_OnShow) ~= "function" then return end
@@ -65,8 +81,11 @@ end
 
 function M:OnEvent(ev)
   if ev == "BATTLEFIELDS_SHOW" and LWExtra:Enabled("bg_auto_queue") then
-    if GetTime() - lastQueue < 1 then return end
-    lastQueue = GetTime()
+    local now = GetTime()
+    if lastQueue and now - lastQueue < 1 then return end
+    lastQueue = now
+    -- Keep the native "first available" selection without opening its panel.
+    SetSelectedBattlefield(0)
     if (GetNumPartyMembers() > 0 or GetNumRaidMembers() > 0)
         and (IsPartyLeader() or (IsRaidLeader and IsRaidLeader())) then
       JoinBattlefield(0, 1)

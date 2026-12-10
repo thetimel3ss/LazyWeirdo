@@ -270,6 +270,7 @@ local gossips_skip_lines = {
   kara = "Teleport me back to Kara",
   mizzle1 = "^I'm the new king%?",
   mizzle2 = "^It's good to be King!",
+  cot = "^Please guide me through Caverns of Time%.$",
 }
 
 ------------------------------
@@ -546,7 +547,8 @@ local world_toggle_options = {
 }
 
 local bg_toggle_options = {
-  { label = "Auto Queue", setting = "bg_auto_queue", default = false, tooltip = "Join the first available queue when interacting with a battlemaster." },
+  { label = "Need All", setting = "bg_need_all", default = false, tooltip = "Roll Need automatically on all items in battlegrounds, including BoP. Specific Need/Greed/Pass lists take priority." },
+  { label = "Auto Queue", setting = "bg_auto_queue", default = false, tooltip = "Join the first available queue without opening the signup window when selecting a battleground at a battlemaster." },
   { label = "Auto Enter", setting = "bg_auto_enter", default = false, tooltip = "Accept BG entrance shortly before the invitation expires (unless AFK)." },
   { label = "Auto Leave", setting = "bg_auto_leave", default = false, tooltip = "Leave a battleground automatically once the winner is known." },
   { label = "Auto Release", setting = "bg_auto_release", default = false, tooltip = "Release spirit automatically when dying inside a battleground." },
@@ -591,6 +593,12 @@ function LazyWeirdo:HandleItem(name, item_info)
     return PASS, true
   end
 
+  -- Apply only to rolls; corpse looting keeps its existing rules.
+  if item_info and item_info.roll and LazyWeirdoDB.settings.bg_need_all then
+    local inside, kind = IsInInstance()
+    if inside and kind == "pvp" then return NEED, false end
+  end
+
   local is_bop = item_info and item_info.bop
 
   -- check raid zone item lists
@@ -621,18 +629,21 @@ end
 -- 0 pass, 1 need, 2 greed
 function LazyWeirdo:START_LOOT_ROLL(roll_id,time_left)
   local _texture, name, _count, quality, bop = GetLootRollItemInfo(roll_id)
-  local r = LazyWeirdo:HandleItem(name, {bop = bop, link = GetLootRollItemLink(roll_id)})
+  local r = LazyWeirdo:HandleItem(name, {bop = bop, roll = true, link = GetLootRollItemLink(roll_id)})
   if r >= 0 then RollOnLoot(roll_id,r) end
 end
 
 -- Reputation turn-in items may be BoP without a "Quest Item" tooltip line.
--- Identify only the three Argent Dawn stones, independent of client language.
-local scourgestone_ids = { [12840] = true, [12841] = true, [12843] = true }
+-- Personal utility loot must not depend on quest tooltip detection.
+local personal_loot_ids = {
+  [12840] = true, [12841] = true, [12843] = true, -- Argent Dawn stones
+  [13873] = true, -- Viewing Room Key
+}
 
-local function IsScourgestone(slot)
+local function IsPersonalLoot(slot)
   local link = GetLootSlotLink(slot)
   local _, _, id = string.find(link or "", "item:(%d+)")
-  return id and scourgestone_ids[tonumber(id)] or false
+  return id and personal_loot_ids[tonumber(id)] or false
 end
 
 -- Record the exact item before LootSlot can emit a bind confirmation.
@@ -676,7 +687,7 @@ LazyWeirdo:SetScript("OnUpdate", ConfirmPendingLoot)
 -- a BoP item ask, these can be autorolled but only by explicit whitelist
 function LazyWeirdo:CONFIRM_LOOT_ROLL(roll_id,roll_type)
   local _texture, name, _count, quality, bop = GetLootRollItemInfo(roll_id)
-  local r = LazyWeirdo:HandleItem(name, {bop = bop, link = GetLootRollItemLink(roll_id)})
+  local r = LazyWeirdo:HandleItem(name, {bop = bop, roll = true, link = GetLootRollItemLink(roll_id)})
 
   if r == OFF then return end
   if r == roll_type then
@@ -722,11 +733,22 @@ local function ScanLootItem(slot)
   return info
 end
 
--- obnoxious hook to solve pfui not clearing itself properly
+-- Suppress intermediate pfUI redraws only during our synchronous loot pass.
+-- Its normal refreshes must keep working for delayed loot and user interaction.
+local processing_loot = false
 local orig_pfUI_UpdateLootFrame = function () end
-if pfUI and pfUI.loot then
+if pfUI and pfUI.loot and type(pfUI.loot.UpdateLootFrame) == "function" then
   orig_pfUI_UpdateLootFrame = pfUI.loot.UpdateLootFrame
-  pfUI.loot.UpdateLootFrame = function () end
+  pfUI.loot.UpdateLootFrame = function(a1, a2, a3, a4, a5)
+    if not processing_loot then
+      return orig_pfUI_UpdateLootFrame(a1, a2, a3, a4, a5)
+    end
+  end
+end
+
+local function FinishLootRefresh()
+  processing_loot = false
+  orig_pfUI_UpdateLootFrame(pfUI and pfUI.loot)
 end
 
 function LazyWeirdo:LOOT_OPENED()
@@ -734,9 +756,10 @@ function LazyWeirdo:LOOT_OPENED()
   authorized_loot = {}
   local shift = IsShiftKeyDown()
   if (not LazyWeirdoDB.settings.shift_to_loot and shift) or (LazyWeirdoDB.settings.shift_to_loot and not shift) then
-    orig_pfUI_UpdateLootFrame()
+    FinishLootRefresh()
     return
   end
+  processing_loot = true
   local numLootItems = GetNumLootItems()
 
   -- strat chest check
@@ -748,6 +771,7 @@ function LazyWeirdo:LOOT_OPENED()
         LootSlot(slot,true)
       elseif LootSlotIsItem(slot) and item and string.lower(item) == water then
         LootAuthorizedSlot(slot)
+        FinishLootRefresh()
         return
       end
     end
@@ -760,48 +784,49 @@ function LazyWeirdo:LOOT_OPENED()
       local loot_method = GetLootMethod()
       local _texture, item, _quantity, quality = GetLootSlotInfo(slot)
       local info = ScanLootItem(slot)
-      info.link = GetLootSlotLink(slot)
-      local r, on_whitelist = LazyWeirdo:HandleItem(item, info)
-      local is_bind = info and (info.bop or info.boe)
+      if info then
+        info.link = GetLootSlotLink(slot)
+        local r, on_whitelist = LazyWeirdo:HandleItem(item, info)
+        local is_bind = info and (info.bop or info.boe)
 
-      -- determine loot to skip
-      if on_whitelist and (r == PASS) then
-        -- loot is on our pass list
-        debug_print("passlist "..item)
+        -- determine loot to skip
+        if on_whitelist and (r == PASS) then
+          -- loot is on our pass list
+          debug_print("passlist "..item)
 
-      -- Personal reputation stones must not depend on tooltip quest detection
-      -- or the general group/raid equipment rules (including Master Loot).
-      elseif IsScourgestone(slot) then
-        debug_print("scourgestone "..item)
-        LootAuthorizedSlot(slot)
+        -- Explicit personal loot is independent of equipment rules and Master Loot.
+        elseif IsPersonalLoot(slot) then
+          debug_print("personal loot "..item)
+          LootAuthorizedSlot(slot)
 
-      -- Preserve the master-looter restriction for other quest BoP items.
-      elseif info and info.quest then
-        if info.bop then
-          local _, _, mlRaidId = GetLootMethod()
-          if mlRaidId and UnitIsUnit("player", "raid" .. mlRaidId) then
-            debug_print("questloot bop ML skip "..item)
+        -- Preserve the master-looter restriction for other quest BoP items.
+        elseif info and info.quest then
+          if info.bop then
+            local _, _, mlRaidId = GetLootMethod()
+            if mlRaidId and UnitIsUnit("player", "raid" .. mlRaidId) then
+              debug_print("questloot bop ML skip "..item)
+            else
+              debug_print("questloot bop "..item)
+              LootAuthorizedSlot(slot)
+            end
           else
-            debug_print("questloot bop "..item)
+            debug_print("questloot "..item)
             LootAuthorizedSlot(slot)
           end
+        elseif (quality == 0 and LazyWeirdoDB.settings.pass_greys) and not (r > 0 and on_whitelist) then
+          -- do nothing, unless it's a whitelist item
+          debug_print("passgrey " .. item)
+        elseif (r == OFF or r == PASS) and InGroup() and is_bind then
+          -- BoP/BoE item set to pass/off in group, skip looting
+          debug_print("passgroup "..item)
+        elseif InGroup() and (loot_method == "master") then
+          debug_print("masterloot on "..item)
+
+        -- finally loot whatever wasn't handled above
         else
-          debug_print("questloot "..item)
+          debug_print("looting "..item)
           LootAuthorizedSlot(slot)
         end
-      elseif (quality == 0 and LazyWeirdoDB.settings.pass_greys) and not (r > 0 and on_whitelist) then
-        -- do nothing, unless it's a whitelist item
-        debug_print("passgrey " .. item)
-      elseif (r == OFF or r == PASS) and InGroup() and is_bind then
-        -- BoP/BoE item set to pass/off in group, skip looting
-        debug_print("passgroup "..item)
-      elseif InGroup() and (loot_method == "master") then
-        debug_print("masterloot on "..item)
-
-      -- finally loot whatever wasn't handled above
-      else
-        debug_print("looting "..item)
-        LootAuthorizedSlot(slot)
       end
     end
     -- Resolve synchronous bind events; OnUpdate handles delayed events.
@@ -809,11 +834,11 @@ function LazyWeirdo:LOOT_OPENED()
   end
   debug_print("binds left: " .. tsize(binds))
 
-  -- we're done looting, allow pfui to try
-  orig_pfUI_UpdateLootFrame()
+  FinishLootRefresh()
 end
 
 function LazyWeirdo:LOOT_CLOSED()
+  processing_loot = false
   binds = {}
   authorized_loot = {}
 end
@@ -1357,7 +1382,7 @@ function LazyWeirdo:CreateConfig()
   -- Title text
   local title = LazyWeirdoConfigFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   title:SetPoint("TOP", 0, -20)
-  title:SetText("LazyWeirdo " .. GetAddOnMetadata("LazyWeirdo","Version") .. " Configuration")
+  title:SetText("LazyWeirdo " .. GetAddOnMetadata("LazyWeirdo","Version"))
 
   -- Function to toggle the config frame
   SLASH_LAZYWEIRDO1 = "/lazyweirdo"
@@ -1878,8 +1903,6 @@ function LazyWeirdo:CreateConfig()
     worldInfo.notCheckable = 1
     worldInfo.hasArrow = 1
     worldInfo.value = "LW_WORLD_CHAT"
-    worldInfo.tooltipTitle = "World Chat Management"
-    worldInfo.tooltipText = "Temporarily hide messages from the /world channel in selected locations. Does NOT leave /world, block players or affect Guild, Party, Raid or other chat channels. Messages return when the restriction ends."
     AddLWDropdownButton(worldInfo, 1, optionsDropdown:GetName())
 
     local salvationInfo = {}
@@ -1887,8 +1910,6 @@ function LazyWeirdo:CreateConfig()
     salvationInfo.notCheckable = 1
     salvationInfo.hasArrow = 1
     salvationInfo.value = "LW_SALVATION"
-    salvationInfo.tooltipTitle = "Salvation Remover"
-    salvationInfo.tooltipText = "Choose Off, Always or Smart. Smart removes Salvation only when your class, equipped shield or active form indicates tanking."
     AddLWDropdownButton(salvationInfo, 1, optionsDropdown:GetName())
 
     local bgInfo = {}
@@ -1896,8 +1917,6 @@ function LazyWeirdo:CreateConfig()
     bgInfo.notCheckable = 1
     bgInfo.hasArrow = 1
     bgInfo.value = "LW_BATTLEGROUNDS"
-    bgInfo.tooltipTitle = "Battlegrounds"
-    bgInfo.tooltipText = "Configure BG auto-queue, auto-enter, auto-leave, auto-release and shared-quest handling."
     AddLWDropdownButton(bgInfo, 1, optionsDropdown:GetName())
   end
 

@@ -1,9 +1,9 @@
 ## Interface: 11200
-## Title: [SuperWoW] LazyWeirdo 1.8.0
+## Title: [SuperWoW] LazyWeirdo 1.8.1
 ## Notes: Have loot handle itself
 ## Author: Weird Vibes
 ## SavedVariablesPerCharacter: LazyWeirdoDB
-## Version: 1.8.0-personal-dev
+## Version: 1.8.1
 ## OptionalDeps: SuperAPI, pfUI
 
 LazyWeirdo.lua
