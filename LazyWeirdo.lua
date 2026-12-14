@@ -911,8 +911,6 @@ function LazyWeirdo:VARIABLES_LOADED()
   LazyWeirdo:RegisterEvent("MERCHANT_SHOW")
   LazyWeirdo:RegisterEvent("MERCHANT_CLOSED")
   LazyWeirdo:RegisterEvent("GOSSIP_SHOW")
-  LazyWeirdo:RegisterEvent("QUEST_GREETING")
-  LazyWeirdo:RegisterEvent("QUEST_DETAIL")
   LazyWeirdo:RegisterEvent("ITEM_TEXT_BEGIN")
   LazyWeirdo:RegisterEvent("PLAYER_REGEN_ENABLED")
   LazyWeirdo:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -1264,28 +1262,10 @@ function LazyWeirdo:ITEM_TEXT_BEGIN()
   CloseItemText()
 end
 
-local weekly_quests = {
-  "Call to Arms: Dungeon Delving",
-  "Call to Arms: Molten Assault",
-  "Call to Arms: Cleansing the Corruption",
-}
-local accepting_weekly = false
-
 function LazyWeirdo:GOSSIP_SHOW()
   -- Alt-driven QuestRepeat takes precedence over automatic gossip.
   if LazyWeirdoDB.settings.quest_repeat and IsAltKeyDown() then return end
-  -- auto-accept weekly quests from gossip frame
-  if LazyWeirdoDB.settings.auto_weeklies and not IsControlKeyDown() then
-    local avail = { GetGossipAvailableQuests() }
-    for i = 1, tsize(avail), 2 do
-      local title = avail[i]
-      if title and elem(weekly_quests, title) then
-        accepting_weekly = true
-        SelectGossipAvailableQuest(math.floor(i / 2) + 1)
-        return
-      end
-    end
-  end
+  if LWExtra and LWExtra.TryWeeklyGossip and LWExtra:TryWeeklyGossip() then return end
 
   if not LazyWeirdoDB.settings.auto_gossip or IsControlKeyDown() then return end
   -- brainwasher is weird, skip it
@@ -1318,29 +1298,6 @@ function LazyWeirdo:GOSSIP_SHOW()
         end
       end
     end
-  end
-end
-
-function LazyWeirdo:QUEST_GREETING()
-  if LazyWeirdoDB.settings.quest_repeat and IsAltKeyDown() then return end
-  if not LazyWeirdoDB.settings.auto_weeklies or IsControlKeyDown() then return end
-  for i = 1, GetNumAvailableQuests() do
-    if elem(weekly_quests, GetAvailableTitle(i)) then
-      accepting_weekly = true
-      SelectAvailableQuest(i)
-      return
-    end
-  end
-end
-
-function LazyWeirdo:QUEST_DETAIL()
-  if LazyWeirdoDB.settings.quest_repeat and IsAltKeyDown() then
-    accepting_weekly = false
-    return
-  end
-  if accepting_weekly then
-    accepting_weekly = false
-    AcceptQuest()
   end
 end
 

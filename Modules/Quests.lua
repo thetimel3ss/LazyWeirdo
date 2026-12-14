@@ -1,6 +1,6 @@
--- QuestRepeat-style hold-Alt workflow, adapted for LazyWeirdo.
--- Inspired by MarcelineVQ/QuestRepeat (LGPL v2.1) and LazyPig.
--- Does not overwrite quest selection APIs or save permanent quest automation.
+-- Weekly acceptance and QuestRepeat-style hold-Alt workflow for LazyWeirdo.
+-- Repeat workflow inspired by MarcelineVQ/QuestRepeat (LGPL v2.1) and LazyPig.
+-- Repetition is Alt-driven; quest selection APIs are not overwritten.
 local M = {}
 local recorded
 local hooks = {}
@@ -119,6 +119,146 @@ local function OnGossip()
   end
 end
 
+-- Accept only the supported weekly quest selected in the current interaction.
+local weeklies = {}
+local supported = {
+  ["Call to Arms: Dungeon Delving"] = true,
+  ["Call to Arms: Molten Assault"] = true,
+  ["Call to Arms: Cleansing the Corruption"] = true,
+}
+local selectionTimeout = 10
+local verificationTimeout = 5
+local pending, verifying
+local checkingLog = false
+
+local function Allowed()
+  return LWExtra:Enabled("auto_weeklies") and not IsControlKeyDown()
+      and not (LWExtra:Enabled("quest_repeat") and IsAltKeyDown())
+end
+
+local function QuestInLog(title)
+  -- Collapsed headers hide their quests from the indexed Vanilla API. Expand
+  -- them temporarily, then restore headers and the selected row before returning.
+  local selected = GetQuestLogSelection()
+  local selectedTitle, selectedHeader
+  if selected and selected > 0 then
+    local name, _, _, header = GetQuestLogTitle(selected)
+    selectedTitle, selectedHeader = name, header
+  end
+  local expanded = {}
+  local found = false
+  local i = 1
+  while i <= GetNumQuestLogEntries() do
+    local name, _, _, header, collapsed = GetQuestLogTitle(i)
+    if header and collapsed then
+      table.insert(expanded, i)
+      ExpandQuestHeader(i)
+    elseif not header and name == title then
+      found = true
+    end
+    i = i + 1
+  end
+  for j = table.getn(expanded), 1, -1 do CollapseQuestHeader(expanded[j]) end
+  if selectedTitle then
+    for j = 1, GetNumQuestLogEntries() do
+      local name, _, _, header = GetQuestLogTitle(j)
+      if name == selectedTitle and header == selectedHeader then
+        SelectQuestLogEntry(j)
+        break
+      end
+    end
+  end
+  return found
+end
+
+local function CheckVerification()
+  if not verifying or checkingLog or GetTime() < verifying.nextCheck then return end
+  -- Expanding/restoring headers may emit log updates. Bound polling and ignore
+  -- those immediate updates rather than repeatedly rescanning the same log.
+  verifying.nextCheck = GetTime() + 0.5
+  checkingLog = true
+  local accepted = QuestInLog(verifying.title)
+  checkingLog = false
+  if accepted then
+    local title = verifying.title
+    verifying = nil
+    LWExtra:Print("Accepted weekly quest: " .. title)
+  elseif GetTime() >= verifying.expires then
+    local title = verifying.title
+    verifying = nil
+    LWExtra:Print("Could not confirm weekly acceptance: " .. title ..
+      ". Check your quest log before trying again.")
+  end
+end
+
+local function BeginSelection(title)
+  if not supported[title] then return false end
+  local npc = UnitName("npc")
+  if not npc or npc == "" or QuestInLog(title) then return false end
+  pending = { title = title, npc = npc, expires = GetTime() + selectionTimeout }
+  return true
+end
+
+function LWExtra:TryWeeklyGossip()
+  pending = nil
+  CheckVerification()
+  if not Allowed() or verifying then return false end
+  local available = { GetGossipAvailableQuests() }
+  for i = 1, table.getn(available), 2 do
+    if BeginSelection(available[i]) then
+      SelectGossipAvailableQuest(math.floor(i / 2) + 1)
+      return true
+    end
+  end
+  return false
+end
+
+function weeklies:OnEvent(ev)
+  if ev == "QUEST_GREETING" then
+    pending = nil
+    CheckVerification()
+    if not Allowed() or verifying then return end
+    for i = 1, GetNumAvailableQuests() do
+      if BeginSelection(GetAvailableTitle(i)) then
+        SelectAvailableQuest(i)
+        return
+      end
+    end
+  elseif ev == "QUEST_DETAIL" then
+    local selection = pending
+    pending = nil
+    if not selection or not Allowed() or verifying
+        or GetTime() >= selection.expires or GetTitleText() ~= selection.title
+        or UnitName("npc") ~= selection.npc then return end
+    if QuestInLog(selection.title) then return end
+    -- Record the attempt before calling the API: log updates may be synchronous.
+    verifying = { title = selection.title, expires = GetTime() + verificationTimeout, nextCheck = 0 }
+    AcceptQuest()
+    CheckVerification()
+  elseif ev == "GOSSIP_CLOSED" then
+    -- Showing the matching quest details can itself close the gossip panel.
+    -- Keep only that legitimate transition; other closes cancel the selection.
+    if pending and not (GetTitleText() == pending.title
+        and QuestFrameDetailPanel and QuestFrameDetailPanel:IsVisible()) then
+      pending = nil
+    end
+  elseif ev == "QUEST_FINISHED" or ev == "QUEST_PROGRESS" or ev == "QUEST_COMPLETE" then
+    pending = nil
+  elseif ev == "QUEST_LOG_UPDATE" then
+    CheckVerification()
+  elseif ev == "PLAYER_ENTERING_WORLD" then
+    pending = nil
+    verifying = nil
+  end
+end
+
+function weeklies:OnUpdate()
+  if pending and (not Allowed() or GetTime() >= pending.expires
+      or UnitName("npc") ~= pending.npc) then pending = nil end
+  CheckVerification()
+end
+
+
 function M:Init()
   Hook("QuestRewardCompleteButton_OnClick", OnRewardClick, true)
   Hook("QuestFrameRewardPanel_OnShow", OnRewardShow)
@@ -128,6 +268,7 @@ function M:Init()
 end
 
 function M:OnEvent(ev)
+  weeklies:OnEvent(ev)
   if ev == "GOSSIP_SHOW" then
     OnGossip()
   elseif ev == "QUEST_GREETING" then
@@ -136,7 +277,12 @@ function M:OnEvent(ev)
 end
 
 function M:OnUpdate()
+  weeklies:OnUpdate()
   if recorded and not Active() then Reset() end
 end
 
-LWExtra:Register("Quests", M, { "GOSSIP_SHOW", "QUEST_GREETING" })
+LWExtra:Register("Quests", M, {
+  "GOSSIP_SHOW", "QUEST_GREETING", "QUEST_DETAIL", "GOSSIP_CLOSED",
+  "QUEST_FINISHED", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_LOG_UPDATE",
+  "PLAYER_ENTERING_WORLD"
+})
