@@ -1,4 +1,4 @@
-Personal fork of LazyWeirdo, maintained for personal use, experimentation, and development purposes only.
+Unofficial fork of LazyWeirdo, maintained with bug fixes and optional quality-of-life improvements.
 
 # LazyWeirdo 1.8.1
 Automatic loot rules for instances and groups. Have loot handle itself.
@@ -60,3 +60,5 @@ Best used with [SuperWow](https://github.com/balakethelock/SuperWoW/) enabled.
 * * Hunters would want to specify Doomshot here for example.
 ___
 * Made by and for Weird Vibes of Turtle Wow
+
+MarcelineVQ has explicitly permitted the use, modification and redistribution of her work, with or without attribution. This fork retains the original credits. See [the author's permission](https://github.com/MarcelineVQ/LazyWeirdo/issues/8#issuecomment-7708939926).
