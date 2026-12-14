@@ -1,13 +1,16 @@
 Unofficial fork of LazyWeirdo, maintained with bug fixes and optional quality-of-life improvements.
 
-# LazyWeirdo 1.8.1
+# LazyWeirdo 1.8.2
 Automatic loot rules for instances and groups. Have loot handle itself.
 ---
 `/lazyweirdo` or `/lw` for in game options. `/lazyweirdo reset` or `/lw reset` to reset frame position.
-Best used with [SuperWow](https://github.com/balakethelock/SuperWoW/) enabled.
+Works on the stock Vanilla client, with optional [ClassicAPI](https://github.com/brues-code/ClassicAPI) or [SuperWoW](https://github.com/balakethelock/SuperWoW/) enhancements.
 
-### SuperWoW & Auto-loot
+### ClassicAPI, SuperWoW & Auto-loot
 * LazyWeirdo handles all autolooting itself, deciding what to pick up based on your settings. If SuperAPI is detected, LazyWeirdo disables its built-in auto-loot setting to prevent conflicts.
+* API priority is ClassicAPI > SuperWoW > Vanilla. Missing or unavailable extension functions fall back to the existing client APIs. Use `/lw api` to see the preferred provider.
+* SuperWoW auto-loot is disabled whenever available, with or without ClassicAPI. LazyWeirdo keeps control of item collection and its filters; ClassicAPI supplies enhanced data and optional nearby-corpse access.
+
 > **Note:** If you see "Already looted" messages, your client likely has a patch that enables auto-loot by default. Disable it and let LazyWeirdo handle looting instead to avoid this message.
 
 ### Raid Loot Options
@@ -47,6 +50,9 @@ Best used with [SuperWow](https://github.com/balakethelock/SuperWoW/) enabled.
 
 ### Looting Options
 * Autoloot behavior selection.
+* With supported ClassicAPI loot functions, **Loot Nearby Corpses** visits nearby lootable corpses one at a time using the existing collection rules, including Pass and Master Loot restrictions. The action does not move your character.
+* Assign **Loot Nearby Corpses** under Esc > Key Bindings > LazyWeirdo. Press the key to start the sequence, or press it again to stop. No key is assigned by default; Shift-to-Loot/bypass still applies. Other clients keep normal single-corpse looting.
+* When ClassicAPI provides reliable Unique ownership data, items whose carried/banked quantity is already at the limit are left in the corpse.
 * Pass on greys option.
 * Holy Water Only option for Stratholme chests.
 

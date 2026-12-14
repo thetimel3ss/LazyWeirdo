@@ -177,6 +177,7 @@ local function ItemID(value)
 end
 
 local function CachedItemName(id)
+  if LWAPI then return LWAPI.ItemName(id) end
   -- Vanilla GetItemInfo accepts an item string; uncached IDs may return nil.
   return GetItemInfo("item:" .. id .. ":0:0:0")
 end
@@ -184,6 +185,29 @@ end
 local function ItemEntryName(entry)
   if entry.id then entry.name = CachedItemName(entry.id) or entry.name end
   return entry.name or ("Item ID " .. entry.id)
+end
+
+if LWAPI then
+  function LWAPI.ItemDataLoaded(id, name)
+    if not name or not LazyWeirdoDB then return end
+    for _, key in ipairs({ "needlist", "greedlist", "passlist", "buylist", "selllist" }) do
+      for _, entry in ipairs(LazyWeirdoDB[key] or {}) do
+        if type(entry) == "table" and entry.id == id then entry.name = name end
+      end
+    end
+    for level = 1, 2 do
+      for i = 1, (UIDROPDOWNMENU_MAXBUTTONS or 32) do
+        local button = getglobal("DropDownList" .. level .. "Button" .. i)
+        local tip = button and button.lwTooltip
+        local entry = tip and tip.itemEntry
+        if entry and entry.id == id then
+          local text = (entry.count and (entry.count .. "x ") or "") .. name .. " (ID " .. id .. ")"
+          button:SetText(text)
+          tip.text = text
+        end
+      end
+    end
+  end
 end
 
 local function whitelist_match(items, name, id)
@@ -629,7 +653,7 @@ end
 -- 0 pass, 1 need, 2 greed
 function LazyWeirdo:START_LOOT_ROLL(roll_id,time_left)
   local _texture, name, _count, quality, bop = GetLootRollItemInfo(roll_id)
-  local r = LazyWeirdo:HandleItem(name, {bop = bop, roll = true, link = GetLootRollItemLink(roll_id)})
+  local r = LazyWeirdo:HandleItem(name, {bop = bop, roll = true, id = LWAPI and LWAPI.RollID(roll_id), link = GetLootRollItemLink(roll_id)})
   if r >= 0 then RollOnLoot(roll_id,r) end
 end
 
@@ -640,21 +664,41 @@ local personal_loot_ids = {
   [13873] = true, -- Viewing Room Key
 }
 
+local requested_loot = {}
+
 local function IsPersonalLoot(slot)
+  local id = LWAPI and LWAPI.SlotID(slot) or ItemID(GetLootSlotLink(slot))
+  return id and personal_loot_ids[id] or false
+end
+
+local function LootIdentity(slot)
   local link = GetLootSlotLink(slot)
-  local _, _, id = string.find(link or "", "item:(%d+)")
-  return id and personal_loot_ids[tonumber(id)] or false
+  local id = LWAPI and LWAPI.SlotID(slot) or ItemID(link)
+  if id or link then return { id = id, link = link } end
+end
+
+local function SameLoot(slot, expected)
+  local current = LootIdentity(slot)
+  if not current then return false end
+  if expected.id and current.id and expected.id ~= current.id then return false end
+  if expected.link and current.link then return expected.link == current.link end
+  return expected.id ~= nil and expected.id == current.id
+end
+
+if LWAPI then
+  function LWAPI.HasPendingLootRequests() return next(binds) ~= nil or next(requested_loot) ~= nil end
 end
 
 -- Record the exact item before LootSlot can emit a bind confirmation.
 local function LootAuthorizedSlot(slot)
-  authorized_loot[slot] = GetLootSlotLink(slot)
+  authorized_loot[slot] = LootIdentity(slot)
+  requested_loot[slot] = authorized_loot[slot]
   LootSlot(slot,true)
 end
 
 function LazyWeirdo:LOOT_BIND_CONFIRM(slot)
-  local link = GetLootSlotLink(slot)
-  if link and authorized_loot[slot] == link then
+  local identity = authorized_loot[slot]
+  if identity and SameLoot(slot, identity) then
     for _, pending in ipairs(binds) do
       if pending == slot then return end
     end
@@ -663,6 +707,7 @@ function LazyWeirdo:LOOT_BIND_CONFIRM(slot)
 end
 
 function LazyWeirdo:LOOT_SLOT_CLEARED(slot)
+  requested_loot[slot] = nil
   authorized_loot[slot] = nil
   for i = table.getn(binds), 1, -1 do
     if binds[i] == slot then table.remove(binds, i) end
@@ -672,8 +717,8 @@ end
 local function ConfirmPendingLoot()
   local slot = table.remove(binds)
   if not slot then return end
-  local link = GetLootSlotLink(slot)
-  if link and authorized_loot[slot] == link then
+  local identity = authorized_loot[slot]
+  if identity and SameLoot(slot, identity) then
     -- Consume authorization before confirming to avoid repeated confirmations.
     authorized_loot[slot] = nil
     LootSlot(slot)
@@ -687,7 +732,7 @@ LazyWeirdo:SetScript("OnUpdate", ConfirmPendingLoot)
 -- a BoP item ask, these can be autorolled but only by explicit whitelist
 function LazyWeirdo:CONFIRM_LOOT_ROLL(roll_id,roll_type)
   local _texture, name, _count, quality, bop = GetLootRollItemInfo(roll_id)
-  local r = LazyWeirdo:HandleItem(name, {bop = bop, roll = true, link = GetLootRollItemLink(roll_id)})
+  local r = LazyWeirdo:HandleItem(name, {bop = bop, roll = true, id = LWAPI and LWAPI.RollID(roll_id), link = GetLootRollItemLink(roll_id)})
 
   if r == OFF then return end
   if r == roll_type then
@@ -705,31 +750,41 @@ local elTooltip = CreateFrame("GameTooltip", "elTooltip", UIParent, "GameTooltip
 
 local function ScanLootItem(slot)
   local _texture, name = GetLootSlotInfo(slot)
+  local id = LWAPI and LWAPI.SlotID(slot)
+  local data = LWAPI and LWAPI.ItemData(id)
+  name = name or (data and data.name)
   if not name then return nil end
 
   elTooltip:SetOwner(UIParent, "ANCHOR_PRESERVE")
   elTooltip:ClearLines()
   elTooltip:SetLootItem(slot)
 
-  local info = { bop = false, boe = false, quest = false, unique = false }
+  local structured = data and type(data.bindType) == "number" and data.bindType >= 0 and data.bindType <= 4
+  local info = { id = id, name = name,
+    bop = structured and data.bindType == 1 or false,
+    boe = structured and data.bindType == 2 or false,
+    quest = structured and data.bindType == 4 or false,
+    unique = data and type(data.maxCount) == "number" and data.maxCount > 0 or false,
+    maxCount = data and data.maxCount }
   for i = 2, elTooltip:NumLines() do
     local line = getglobal("elTooltipTextLeft"..i)
-    if line then
-      local text = line:GetText()
-      if text then
+    local text = line and line:GetText()
+    if text then
+      -- Keep quest detection for server items that have both BoP and a quest
+      -- tooltip line. Structured binding/uniqueness data takes precedence.
+      if text == (ITEM_BIND_QUEST or "Quest Item") then
+        info.quest = true
+      elseif not structured then
         if text == (ITEM_SOULBOUND or "Soulbound") or text == (ITEM_BIND_ON_PICKUP or "Binds when picked up") then
           info.bop = true
         elseif text == (ITEM_BIND_ON_EQUIP or "Binds when equipped") then
           info.boe = true
-        elseif text == (ITEM_BIND_QUEST or "Quest Item") then
-          info.quest = true
         elseif text == (ITEM_UNIQUE or "Unique") then
           info.unique = true
         end
       end
     end
   end
-
   return info
 end
 
@@ -754,6 +809,7 @@ end
 function LazyWeirdo:LOOT_OPENED()
   binds = {}
   authorized_loot = {}
+  requested_loot = {}
   local shift = IsShiftKeyDown()
   if (not LazyWeirdoDB.settings.shift_to_loot and shift) or (LazyWeirdoDB.settings.shift_to_loot and not shift) then
     FinishLootRefresh()
@@ -785,6 +841,7 @@ function LazyWeirdo:LOOT_OPENED()
       local _texture, item, _quantity, quality = GetLootSlotInfo(slot)
       local info = ScanLootItem(slot)
       if info then
+        item = item or info.name or ""
         info.link = GetLootSlotLink(slot)
         local r, on_whitelist = LazyWeirdo:HandleItem(item, info)
         local is_bind = info and (info.bop or info.boe)
@@ -793,6 +850,9 @@ function LazyWeirdo:LOOT_OPENED()
         if on_whitelist and (r == PASS) then
           -- loot is on our pass list
           debug_print("passlist "..item)
+
+        elseif LWAPI and LWAPI.OwnsMaximum(info.id, info) then
+          debug_print("unique limit "..item)
 
         -- Explicit personal loot is independent of equipment rules and Master Loot.
         elseif IsPersonalLoot(slot) then
@@ -841,6 +901,7 @@ function LazyWeirdo:LOOT_CLOSED()
   processing_loot = false
   binds = {}
   authorized_loot = {}
+  requested_loot = {}
 end
 
 ------------------------------
@@ -920,16 +981,16 @@ function LazyWeirdo:VARIABLES_LOADED()
   LazyWeirdo:RegisterEvent("PLAYER_ENTERING_WORLD")
   LazyWeirdo:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 
-  -- hook away superapi's autoloot functionality and set autloot to off since this handles it
+  -- Prevent competing engine autoloot even when ClassicAPI is the preferred provider.
   if IfShiftAutoloot then
     IfShiftAutoloot = function () return end
   end
   -- other method
-  if SuperAPI then
+  if SuperAPI and type(SetAutoloot) == "function" then
     SuperAPI.IfShiftAutoloot = function () SetAutoloot(0) end
     SuperAPI.IfShiftNoAutoloot = function () SetAutoloot(0) end
     -- SuperAPI.frame:SetScript("OnUpdate", nil)
-  elseif SetAutoloot then -- superwow but no superapi
+  elseif type(SetAutoloot) == "function" then -- SuperWoW without SuperAPI
     SetAutoloot(0)
   end
 
@@ -1123,7 +1184,11 @@ function LazyWeirdo:MERCHANT_SHOW()
         if link and string.find(link, "ff9d9d9d") then
           local _, count = GetContainerItemInfo(bag, slot)
           local _, _, itemStr = string.find(link, "(item:%d+:%d+:%d+:%d+)")
-          local _, _, _, _, _, _, _, _, _, sellPrice = GetItemInfo(itemStr)
+          local sellPrice = LWAPI and LWAPI.SellPrice(link)
+          if sellPrice == nil then
+            local _, _, _, _, _, _, _, _, _, price = GetItemInfo(itemStr)
+            sellPrice = price
+          end
           table.insert(sell_queue, { bag = bag, slot = slot, name = "Grey Items", count = count or 1, is_grey = true, price = (sellPrice or 0) * (count or 1) })
         end
       end
@@ -1137,10 +1202,14 @@ function LazyWeirdo:MERCHANT_SHOW()
           local name = ItemLinkToName(link)
           if name then
             for _,entry in ipairs(LazyWeirdoDB.selllist) do
-              if whitelist_match({entry}, name, ItemID(link)) then
+              if whitelist_match({entry}, name, LWAPI and LWAPI.BagID(bag, slot) or ItemID(link)) then
                 local _, count = GetContainerItemInfo(bag, slot)
                 local _, _, itemStr = string.find(link, "(item:%d+:%d+:%d+:%d+)")
-                local _, _, _, _, _, _, _, _, _, sellPrice = GetItemInfo(itemStr)
+                local sellPrice = LWAPI and LWAPI.SellPrice(link)
+                if sellPrice == nil then
+                  local _, _, _, _, _, _, _, _, _, price = GetItemInfo(itemStr)
+                  sellPrice = price
+                end
                 table.insert(sell_queue, { bag = bag, slot = slot, name = name, count = count or 1, price = (sellPrice or 0) * (count or 1) })
                 break
               end
@@ -1193,15 +1262,18 @@ function LazyWeirdo:MERCHANT_SHOW()
     for _,entry in ipairs(LazyWeirdoDB.buylist) do
       if entry.enabled ~= false then
         -- count how many of this item are already in bags
-        local inBags = 0
-        for bag = 0, 4 do
-          for slot = 1, GetContainerNumSlots(bag) do
-            local link = GetContainerItemLink(bag, slot)
-            if link then
-              local bagName = ItemLinkToName(link)
-              if whitelist_match({entry}, bagName, ItemID(link)) then
-                local _,count = GetContainerItemInfo(bag, slot)
-                inBags = inBags + (count or 1)
+        local inBags = LWAPI and entry.id and LWAPI.RestockCount(entry.id)
+        if inBags == nil then
+          inBags = 0
+          for bag = 0, 4 do
+            for slot = 1, GetContainerNumSlots(bag) do
+              local link = GetContainerItemLink(bag, slot)
+              if link then
+                local bagName = ItemLinkToName(link)
+                if whitelist_match({entry}, bagName, LWAPI and LWAPI.BagID(bag, slot) or ItemID(link)) then
+                  local _,count = GetContainerItemInfo(bag, slot)
+                  inBags = inBags + (count or 1)
+                end
               end
             end
           end
@@ -1209,9 +1281,16 @@ function LazyWeirdo:MERCHANT_SHOW()
         local needed = entry.count - inBags
         if needed > 0 then
           for i = 1, GetMerchantNumItems() do
-            local mName, _, _, stackSize = GetMerchantItemInfo(i)
-            if whitelist_match({entry}, mName, ItemID(GetMerchantItemLink(i))) then
-              stackSize = stackSize or 1
+            local merchant = LWAPI and LWAPI.MerchantInfo(i)
+            local mName, stackSize, merchantID
+            if merchant then
+              mName, stackSize, merchantID = merchant.name, merchant.stack, merchant.id
+            else
+              local name, _, _, count = GetMerchantItemInfo(i)
+              mName, stackSize, merchantID = name, count, ItemID(GetMerchantItemLink(i))
+            end
+            if whitelist_match({entry}, mName, merchantID) then
+              stackSize = math.max(1, stackSize or 1)
               local stacks = math.ceil(needed / stackSize)
               BuyMerchantItem(i, stacks)
               el_print(format("Bought %dx "..ITEM_COLOR.."%s|r", stacks * stackSize, mName))
@@ -1249,8 +1328,10 @@ function LazyWeirdo:ITEM_TEXT_BEGIN()
       local l = GetContainerItemLink(bag,slot)
       if l then
         _,_,itemId = string.find(l,"item:(%d+)")
-        local name,_link,_,_lvl,_type,subtype = GetItemInfo(itemId)
-        if string.find(name,".- Hakkari Bijou") then
+        local name
+        if LWAPI and itemId then name = LWAPI.ItemName(tonumber(itemId))
+        else name = GetItemInfo(itemId) end
+        if name and string.find(name,".- Hakkari Bijou") then
           UseContainerItem(bag, slot)
           CloseItemText()
           return
@@ -1345,7 +1426,9 @@ function LazyWeirdo:CreateConfig()
   SLASH_LAZYWEIRDO1 = "/lazyweirdo"
   SLASH_LAZYWEIRDO2 = "/lw"
   SlashCmdList["LAZYWEIRDO"] = function(msg)
-      if msg == "reset" then
+      if msg == "api" then
+          el_print("Preferred API: " .. (LWAPI and LWAPI.Provider() or "Vanilla"))
+      elseif msg == "reset" then
           LazyWeirdoConfigFrame:ClearAllPoints()
           LazyWeirdoConfigFrame:SetPoint("CENTER", UIParent, "CENTER")
           LazyWeirdoDB.position = nil
@@ -2006,7 +2089,7 @@ function LazyWeirdo:CreateConfig()
             thisEntry.enabled = not thisEntry.enabled
           end
           AddLWDropdownButton(info, 1, frameName, {
-            title = label, text = displayText,
+            title = label, text = displayText, itemEntry = entry,
             hint = "Left-click to toggle; right-click to remove this item."
           }, {
             item = entry, items = items,

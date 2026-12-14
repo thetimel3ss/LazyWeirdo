@@ -26,4 +26,7 @@
   <Binding name="LW_DROP_FLAG">
     LazyWeirdoBindings.DropFlag()
   </Binding>
+  <Binding name="LW_LOOT_NEARBY">
+    LazyWeirdoBindings.LootNearby()
+  </Binding>
 </Bindings>

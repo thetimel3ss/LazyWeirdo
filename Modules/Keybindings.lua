@@ -8,6 +8,7 @@ BINDING_NAME_LW_FOLLOW = "Follow Target"
 BINDING_NAME_LW_INSPECT = "Inspect Target"
 BINDING_NAME_LW_TRADE = "Initiate / Accept Trade"
 BINDING_NAME_LW_DUEL_EFC = "Duel / Target WSG Enemy Flag Carrier"
+BINDING_NAME_LW_LOOT_NEARBY = "Loot Nearby Corpses"
 BINDING_NAME_LW_DROP_FLAG = "Drop WSG Flag / Remove Slow Fall"
 
 LazyWeirdoBindings = {}
@@ -19,6 +20,10 @@ function B.ToggleConfig()
   local f = getglobal("LazyWeirdoConfigFrame")
   if not f then return end
   if f:IsShown() then f:Hide() else f:Show() end
+end
+
+function B.LootNearby()
+  LWExtra:ToggleNearbyLoot()
 end
 
 function B.Reload()
