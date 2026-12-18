@@ -13,4 +13,3 @@ Modules\Quests.lua
 Modules\Chat.lua
 Modules\Automation.lua
 Modules\Keybindings.lua
-Bindings.xml
